@@ -121,7 +121,7 @@ class Tank {
     this.size = 26;                 // 坦克大小
     this.half = this.size / 2;      // 半尺寸，用于碰撞检测
     this.shootCooldown = 0;         // 射击冷却时间
-    this.shootDelay = isPlayer ? 15 : 60; // 射击间隔（玩家快，敌人慢）
+    this.shootDelay = isPlayer ? 15 : 120; // 射击间隔（玩家快，敌人慢）
     this.alive = true;              // 是否存活
     this.bob = 0;                   // 履带动画相位
   }
@@ -415,26 +415,84 @@ function buildMap() {
 
   let idx = Math.min(level - 1, layouts.length - 1);
   layouts[idx]();  // 根据当前关卡选择对应布局
+
+  // 清除玩家出生点周围的墙壁，避免玩家被困在墙里
+  clearSpawnArea();
+}
+// ========== 清除玩家出生点周围的墙壁 ==========
+function clearSpawnArea() {
+  if (!player) return;
+
+  // 如果与基地区域重叠，将玩家移到基地墙壁外侧
+  if (base && base.alive && rectCollide(player.x - player.half, player.y - player.half,
+                                         player.size, player.size,
+                                         base.x - TILE, base.y - TILE,
+                                         TILE * 4, TILE * 3)) {
+    // 随机选择基地左侧或右侧的安全位置
+    player.x = Math.random() < 0.5 ? TILE * 6 : W - TILE * 6;
+  }
+
+  // 清除出生点周围的砖墙（在移动后再次检查）
+  for (let w of walls) {
+    if (w.type !== 'brick') continue;
+    if (rectCollide(player.x - player.half - 6, player.y - player.half - 6,
+                    player.size + 12, player.size + 12,
+                    w.x, w.y, TILE, TILE)) {
+      w.active = false;
+    }
+  }
+
 }
 
 // ========== 敌人生成 ==========
 function spawnEnemy() {
   if (enemiesRemaining <= 0 || enemiesOnField >= maxEnemiesOnField) return;
-  // 三个可能的出生点：左、中、右
-  let spawnX = [TILE * 2, Math.floor(COLS / 2) * TILE, (COLS - 3) * TILE];
-  let sx = spawnX[Math.floor(Math.random() * spawnX.length)];
-  let sy = TILE;
-  // 检查出生点是否被其他坦克占据
-  let blocked = false;
-  let allTanks = [player, ...enemies];
-  for (let t of allTanks) {
-    if (!t || !t.alive) continue;
-    if (Math.abs(t.x - sx) < TILE * 2 && Math.abs(t.y - sy) < TILE * 2) { blocked = true; break; }
+  // 多个出生点位，均匀分布在地图顶部，避开基地正上方区域
+  let spawnSlots = [];
+  for (let c = 2; c < COLS - 2; c += 3) {
+    // 跳过基地正上方区域 (col 10-15)，防止敌人一出生就打到基地
+    if (c < 10 || c > 15) spawnSlots.push(c * TILE);
   }
-  if (!blocked) {
-    enemies.push(new Tank(sx, sy, DIR.DOWN, '#e74c3c', 1.5, false));
+  // 随机打乱出生点顺序，优先尝试不同的位置
+  spawnSlots.sort(() => Math.random() - 0.5);
+
+  let halfTank = 13;  // 坦克半尺寸
+  let sy = TILE * 1.5;  // 出生在第二行，避免与顶部钢墙重叠
+
+  for (let sx of spawnSlots) {
+    // 检查出生点是否被其他坦克占据
+    let blocked = false;
+    let allTanks = [player, ...enemies];
+    for (let t of allTanks) {
+      if (!t || !t.alive) continue;
+      if (Math.abs(t.x - sx) < TILE * 2 && Math.abs(t.y - sy) < TILE * 2) { blocked = true; break; }
+    }
+    if (blocked) continue;
+
+    // 检查出生点是否与任何墙壁重叠
+    let wallBlocked = false;
+    for (let w of walls) {
+      if (!w.active) continue;
+      if (rectCollide(sx - halfTank, sy - halfTank, halfTank * 2, halfTank * 2,
+                      w.x, w.y, TILE, TILE)) {
+        // 砖墙直接清除，钢墙则换位
+        if (w.type === 'brick') {
+          w.active = false;
+        } else {
+          wallBlocked = true;
+          break;
+        }
+      }
+    }
+    if (wallBlocked) continue;
+
+    // 随机初始方向
+    let dirs = [DIR.DOWN, DIR.LEFT, DIR.RIGHT];
+    let initDir = dirs[Math.floor(Math.random() * dirs.length)];
+    enemies.push(new Tank(sx, sy, initDir, '#e74c3c', 0.8, false));
     enemiesRemaining--;
     enemiesOnField++;
+    return;
   }
 }
 
@@ -476,23 +534,38 @@ function nextLevel() {
 // ========== 敌人 AI ==========
 function updateEnemyAI(enemy) {
   if (!enemy.alive) return;
-  // 随机改变方向
-  if (Math.random() < 0.02) {
+
+  // 随机改变方向（1%概率）
+  if (Math.random() < 0.01) {
     enemy.dir = Math.floor(Math.random() * 4);
   }
-  // 尝试朝玩家方向移动和射击
+
+  // 确定攻击目标：优先玩家，其次基地
+  let tx, ty;
   if (player && player.alive) {
-    let dx = player.x - enemy.x, dy = player.y - enemy.y;
-    if (Math.random() < 0.03) {
-      if (Math.abs(dx) > Math.abs(dy)) {
-        enemy.dir = dx > 0 ? DIR.RIGHT : DIR.LEFT;
-      } else {
-        enemy.dir = dy > 0 ? DIR.DOWN : DIR.UP;
-      }
-    }
-    // 有一定概率射击
-    if (Math.random() < 0.02) enemy.shoot();
+    tx = player.x; ty = player.y;
+  } else if (base && base.alive) {
+    tx = base.x + TILE; ty = base.y + TILE / 2;  // 基地中心
+  } else {
+    // 没有目标时朝下方移动
+    tx = W / 2; ty = H;
   }
+
+  let dx = tx - enemy.x, dy = ty - enemy.y;
+
+  // 朝目标方向移动（1.5%概率）
+  if (Math.random() < 0.015) {
+    if (Math.abs(dx) > Math.abs(dy)) {
+      enemy.dir = dx > 0 ? DIR.RIGHT : DIR.LEFT;
+    } else {
+      enemy.dir = dy > 0 ? DIR.DOWN : DIR.UP;
+    }
+  }
+
+  // 距离目标越近，射击概率越高
+  let dist = Math.sqrt(dx * dx + dy * dy);
+  let shootChance = dist < 200 ? 0.015 : 0.005;
+  if (Math.random() < shootChance) enemy.shoot();
 }
 
 // ========== 主游戏逻辑更新 ==========
@@ -505,6 +578,9 @@ function update() {
     else if (keys['s'] || keys['arrowdown']) { player.dir = DIR.DOWN; player.update(); }
     else if (keys['a'] || keys['arrowleft']) { player.dir = DIR.LEFT; player.update(); }
     else if (keys['d'] || keys['arrowright']) { player.dir = DIR.RIGHT; player.update(); }
+    else { player.bob += 0.1; }  // 静止时也更新履带动画
+    // 射击冷却始终递减，不依赖移动
+    if (player.shootCooldown > 0) player.shootCooldown--;
     if (keys[' '] || keys['f'] || keys['j']) player.shoot();  // 空格/F/J 射击
   }
 
@@ -559,11 +635,12 @@ function update() {
           setTimeout(() => {
             if (!gameOver) {
               player.alive = true;
-              player.x = W / 2;
+              player.x = Math.random() < 0.5 ? TILE * 6 : W - TILE * 6;
               player.y = H - TILE * 2;
               player.dir = DIR.UP;
               player.shootCooldown = 0;
               player.shootDelay = 15;
+              clearSpawnArea();  // 确保复活位置安全
             }
           }, 1000);
         }
