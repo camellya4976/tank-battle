@@ -2,6 +2,8 @@
 
 一个纯 HTML5 Canvas + 原生 JavaScript 的经典俯视角坦克游戏。
 
+在线试玩：<https://camellya4976.github.io/tank-battle/>
+
 不需要安装依赖，直接用浏览器打开 `index.html` 就可以玩。
 
 ![坦克大战游戏画面](screenshot.png)
